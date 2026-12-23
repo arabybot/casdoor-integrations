@@ -1,0 +1,54 @@
+name: ArabyBot in Casdoor
+
+on:
+  push:
+    branches: [test-arabybot]
+    tags: ["arabybot-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.1"
+          cache: false
+      - uses: acifani/setup-tinygo@v3
+        with:
+          tinygo-version: "0.44.0"
+          binaryen-version: "133"
+      - run: npm ci
+      - run: gofmt -l integrations/action/arabybot | tee /tmp/fmt; test ! -s /tmp/fmt
+      - run: cd integrations/action/arabybot && go vet .
+      - run: npm run check
+      - run: npm run build
+      - run: ls -la dist/integrations/arabybot/*/
+      - uses: actions/checkout@v4
+        with:
+          repository: casdoor/casdoor
+          path: casdoor
+      - name: Run the module in Casdoor's own runtime
+        run: |
+          cp test-arabybot/arabybot_test.go casdoor/action/arabybot_test.go
+          cd casdoor
+          ARABYBOT_WASM=$(ls $GITHUB_WORKSPACE/dist/integrations/arabybot/*/arabybot.wasm) go test ./action/ -run 'Sends|Leaves|Refusals|Lost|NotJson|Missing|Real' -v -count=1
+      - name: Install it in a real Casdoor and send a code
+        run: |
+          export ADMIN_PASSWORD=$(openssl rand -hex 16)
+          docker run -d --name casdoor -p 8000:8000 -e initAdminPassword="$ADMIN_PASSWORD" casbin/casdoor-all-in-one:latest
+          bash test-arabybot/real.sh "$(dirname $(ls dist/integrations/arabybot/*/arabybot.wasm))" || { docker logs --tail 60 casdoor; exit 1; }
+      - name: Publish the two files
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist/integrations/arabybot/*/
+          sha256sum bundle.json arabybot.wasm | tee SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" bundle.json arabybot.wasm SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "ArabyBot WhatsApp for Casdoor ${GITHUB_REF_NAME#arabybot-}" --notes-file "$GITHUB_WORKSPACE/test-arabybot/release.md"
